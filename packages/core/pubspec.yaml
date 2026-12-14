@@ -1,0 +1,13 @@
+name: core
+description: Core models and abstractions for NFC Box.
+publish_to: "none"
+version: 0.1.0
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  equatable: ^2.0.5
+
+dev_dependencies:
+  lints: ^3.0.0
