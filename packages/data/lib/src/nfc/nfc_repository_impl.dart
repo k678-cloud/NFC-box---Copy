@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:core/core.dart';
+import 'package:flutter/services.dart';
 import 'package:ndef_record/ndef_record.dart';
 import 'package:nfc_manager/nfc_manager.dart';
 import 'package:nfc_manager/nfc_manager_android.dart';
@@ -19,6 +20,8 @@ class DeviceNfcRepository implements NfcRepository {
   DeviceNfcRepository({required LocalStore store}) : _store = store;
 
   final LocalStore _store;
+  static const MethodChannel _hceChannel =
+      MethodChannel('com.example.nfc_box/hce');
   static final Uint8List _kDefaultMifareKey =
       Uint8List.fromList(List.filled(6, 0xFF));
   final _uuid = const Uuid();
@@ -138,6 +141,10 @@ class DeviceNfcRepository implements NfcRepository {
           final message = await _readNdefMessageFromTag(tag);
           final ndefInfo = _buildNdefDetails(message);
           final tagInfo = await _buildTagDetails(tag, ndefInfo);
+          final NdefPayload payload = (message?.records.isNotEmpty ?? false)
+              ? _decodeNdefMessage(message!)
+              : await _tagInfoToPayload(tag);
+          tagInfo['payload'] = payload;
 
           await _recordHistory(
               HistoryKind.read, 'Scanned tag ${tagInfo['uid'] ?? 'unknown'}');
@@ -294,6 +301,17 @@ class DeviceNfcRepository implements NfcRepository {
 
     // Iso15693 / NfcV blocks may be present in raw data, but plugin support
     // for direct read may vary. We keep the raw tag info for UHF/HF.
+
+    try {
+      final ndefAndroid = NdefAndroid.from(tag);
+      if (ndefAndroid != null) {
+        ndefInfo['maxSize'] = ndefAndroid.maxSize;
+        ndefInfo['isWritable'] = ndefAndroid.isWritable;
+        ndefInfo['canMakeReadOnly'] = ndefAndroid.canMakeReadOnly;
+      }
+    } catch (_) {
+      // ignore
+    }
 
     return {
       'tagType': tagType,
@@ -748,17 +766,132 @@ class DeviceNfcRepository implements NfcRepository {
         NdefPayloadType.uri => _uriPayloadToRecord(payload),
         NdefPayloadType.phone =>
           _uriPayloadToRecord(NdefPayload.uri('tel:${payload.data['number']}')),
-        NdefPayloadType.email => _uriPayloadToRecord(
-            NdefPayload.uri('mailto:${payload.data['email']}')),
+        NdefPayloadType.email => _emailPayloadToRecord(payload),
+        NdefPayloadType.wifi => _wifiPayloadToRecord(payload),
+        NdefPayloadType.contact => _contactPayloadToRecord(payload),
         NdefPayloadType.custom => _textPayloadToRecord(NdefPayload.text(
             jsonEncode(payload.data, toEncodable: (x) => x.toString()))),
-        _ => throw UnsupportedError(
-            'NDEF type ${payload.type} not supported for write'),
       };
       return Result.success(NdefMessage(records: [record]));
     } catch (e) {
       return Result.failure('Unable to encode NDEF message: $e');
     }
+  }
+
+  NdefRecord _emailPayloadToRecord(NdefPayload payload) {
+    final email = (payload.data['email'] as String?) ?? '';
+    final subject = (payload.data['subject'] as String?)?.trim() ?? '';
+    final body = (payload.data['body'] as String?)?.trim() ?? '';
+    final params = <String>[
+      if (subject.isNotEmpty) 'subject=${Uri.encodeComponent(subject)}',
+      if (body.isNotEmpty) 'body=${Uri.encodeComponent(body)}',
+    ];
+    final uri = params.isEmpty
+        ? 'mailto:$email'
+        : 'mailto:$email?${params.join('&')}';
+    return _uriPayloadToRecord(NdefPayload.uri(uri));
+  }
+
+  NdefRecord _wifiPayloadToRecord(NdefPayload payload) {
+    final ssid = (payload.data['ssid'] as String?) ?? '';
+    final password = (payload.data['password'] as String?) ?? '';
+    final authType = (payload.data['authType'] as String?) ?? 'WPA2';
+
+    final int authCode = switch (authType.toUpperCase()) {
+      'OPEN' || 'NONE' => 0x0001,
+      'WEP' => 0x0002,
+      'WPA' => 0x0002,
+      'WPA2' || 'WPA/WPA2' => 0x0020,
+      _ => 0x0020,
+    };
+    final int encCode = (authCode == 0x0001) ? 0x0001 : 0x0008; // None or AES
+
+    final credential = BytesBuilder()
+      ..add(_wscTlv(0x1026, Uint8List.fromList([0x01]))) // Network Index
+      ..add(_wscTlv(0x1045, Uint8List.fromList(utf8.encode(ssid))))
+      ..add(_wscTlv(0x1003, _uint16be(authCode)))
+      ..add(_wscTlv(0x100F, _uint16be(encCode)))
+      ..add(_wscTlv(0x1027, Uint8List.fromList(utf8.encode(password))));
+
+    final wscBytes = _wscTlv(0x100E, credential.toBytes());
+    return NdefRecord(
+      typeNameFormat: TypeNameFormat.media,
+      type: Uint8List.fromList(utf8.encode('application/vnd.wfa.wsc')),
+      identifier: Uint8List(0),
+      payload: wscBytes,
+    );
+  }
+
+  Uint8List _wscTlv(int type, Uint8List value) {
+    final builder = BytesBuilder()
+      ..add(_uint16be(type))
+      ..add(_uint16be(value.length))
+      ..add(value);
+    return builder.toBytes();
+  }
+
+  Uint8List _uint16be(int value) =>
+      Uint8List.fromList([(value >> 8) & 0xFF, value & 0xFF]);
+
+  NdefRecord _contactPayloadToRecord(NdefPayload payload) {
+    final name = (payload.data['name'] as String?) ?? '';
+    final phone = (payload.data['phone'] as String?)?.trim() ?? '';
+    final email = (payload.data['email'] as String?)?.trim() ?? '';
+    final lines = <String>[
+      'BEGIN:VCARD',
+      'VERSION:3.0',
+      'FN:$name',
+      if (phone.isNotEmpty) 'TEL:$phone',
+      if (email.isNotEmpty) 'EMAIL:$email',
+      'END:VCARD',
+    ];
+    return NdefRecord(
+      typeNameFormat: TypeNameFormat.media,
+      type: Uint8List.fromList(utf8.encode('text/vcard')),
+      identifier: Uint8List(0),
+      payload: Uint8List.fromList(utf8.encode(lines.join('\r\n'))),
+    );
+  }
+
+  Uint8List _serializeNdefMessage(NdefMessage message) {
+    final builder = BytesBuilder();
+    final records = message.records;
+    for (var i = 0; i < records.length; i++) {
+      final record = records[i];
+      final isFirst = i == 0;
+      final isLast = i == records.length - 1;
+      final isShort = record.payload.length <= 255;
+      final hasId = record.identifier.isNotEmpty;
+
+      var flags = record.typeNameFormat.index & 0x07;
+      if (isFirst) flags |= 0x80; // MB
+      if (isLast) flags |= 0x40; // ME
+      if (isShort) flags |= 0x10; // SR
+      if (hasId) flags |= 0x08; // IL
+
+      builder.addByte(flags);
+      builder.addByte(record.type.length);
+      if (isShort) {
+        builder.addByte(record.payload.length);
+      } else {
+        final len = record.payload.length;
+        builder.add([
+          (len >> 24) & 0xFF,
+          (len >> 16) & 0xFF,
+          (len >> 8) & 0xFF,
+          len & 0xFF,
+        ]);
+      }
+      if (hasId) {
+        builder.addByte(record.identifier.length);
+      }
+      builder.add(record.type);
+      if (hasId) {
+        builder.add(record.identifier);
+      }
+      builder.add(record.payload);
+    }
+    return builder.toBytes();
   }
 
   Future<bool> _authenticateMifareClassic(
@@ -960,18 +1093,199 @@ class DeviceNfcRepository implements NfcRepository {
       return Result.failure('Emulation not supported on this platform');
     }
 
-    // Rough emulation capability presence. This is a stub on Flutter side.
-    // True Android Host Card Emulation requires a native HCE service in AndroidManifest.
+    final encoded = _encodeNdefMessage(profile.payload);
+    if (!encoded.isSuccess || encoded.data == null) {
+      return Result.failure(encoded.message ?? 'Unable to encode payload');
+    }
+
+    final rawBytes = _serializeNdefMessage(encoded.data!);
+    try {
+      await _hceChannel.invokeMethod('startEmulation', {
+        'ndefBytes': rawBytes,
+        'label': profile.label,
+      });
+    } on MissingPluginException {
+      return Result.failure('HCE native service is not available on this platform');
+    } catch (e) {
+      return Result.failure('Failed to start HCE emulation: $e');
+    }
+
     await _store.logHistory(
       HistoryEntry(
         id: _uuid.v4(),
         kind: HistoryKind.emulate,
-        summary: 'Emulation session started for ${profile.label}',
+        summary: 'Emulation started for ${profile.label}',
         occurredAt: DateTime.now(),
       ),
     );
 
     return Result.success(null);
+  }
+
+  @override
+  Future<Result<void>> stopEmulation() async {
+    if (!capability.canEmulate) {
+      return Result.failure('Emulation not supported on this platform');
+    }
+    try {
+      await _hceChannel.invokeMethod('stopEmulation');
+      await _recordHistory(HistoryKind.emulate, 'Stopped HCE emulation');
+      return Result.success(null);
+    } on MissingPluginException {
+      return Result.failure('HCE native service is not available on this platform');
+    } catch (e) {
+      return Result.failure('Failed to stop HCE emulation: $e');
+    }
+  }
+
+  @override
+  Future<Result<void>> formatTag() async {
+    if (!(Platform.isAndroid || Platform.isIOS)) {
+      return Result.failure('NFC not supported on this platform');
+    }
+    final availability = await NfcManager.instance.checkAvailability();
+    if (availability != NfcAvailability.enabled) {
+      return Result.failure('NFC is not available on this device');
+    }
+
+    final emptyMessage = NdefMessage(records: [
+      NdefRecord(
+        typeNameFormat: TypeNameFormat.empty,
+        type: Uint8List(0),
+        identifier: Uint8List(0),
+        payload: Uint8List(0),
+      ),
+    ]);
+
+    final completer = Completer<Result<void>>();
+    await NfcManager.instance.startSession(
+      pollingOptions: const {
+        NfcPollingOption.iso14443,
+        NfcPollingOption.iso15693,
+        NfcPollingOption.iso18092,
+      },
+      onDiscovered: (tag) async {
+        try {
+          final ndefFormatable = NdefFormatableAndroid.from(tag);
+          if (ndefFormatable != null) {
+            await ndefFormatable.format(emptyMessage);
+            await _recordHistory(HistoryKind.write, 'Formatted tag as empty NDEF');
+            completer.complete(Result.success(null));
+            return;
+          }
+          final ndefAndroid = NdefAndroid.from(tag);
+          if (ndefAndroid != null) {
+            await ndefAndroid.writeNdefMessage(emptyMessage);
+            await _recordHistory(HistoryKind.write, 'Erased NDEF tag contents');
+            completer.complete(Result.success(null));
+            return;
+          }
+          final ndefIos = NdefIos.from(tag);
+          if (ndefIos != null) {
+            await ndefIos.writeNdef(emptyMessage);
+            await _recordHistory(HistoryKind.write, 'Erased NDEF tag contents');
+            completer.complete(Result.success(null));
+            return;
+          }
+          completer.complete(Result.failure('Tag cannot be formatted'));
+        } catch (e) {
+          completer.complete(Result.failure('Format failed: $e'));
+        } finally {
+          await NfcManager.instance.stopSession();
+        }
+      },
+      onSessionErrorIos: (error) {
+        if (!completer.isCompleted) {
+          completer.complete(
+              Result.failure('iOS NFC session error: ${error.message}'));
+        }
+      },
+    );
+
+    return completer.future.timeout(
+      const Duration(seconds: 20),
+      onTimeout: () {
+        NfcManager.instance.stopSession();
+        return Result.failure('Timed out waiting for tag');
+      },
+    );
+  }
+
+  @override
+  Future<Result<void>> lockTagReadOnly() async {
+    if (!(Platform.isAndroid || Platform.isIOS)) {
+      return Result.failure('NFC not supported on this platform');
+    }
+    final availability = await NfcManager.instance.checkAvailability();
+    if (availability != NfcAvailability.enabled) {
+      return Result.failure('NFC is not available on this device');
+    }
+
+    final completer = Completer<Result<void>>();
+    await NfcManager.instance.startSession(
+      pollingOptions: const {
+        NfcPollingOption.iso14443,
+        NfcPollingOption.iso15693,
+        NfcPollingOption.iso18092,
+      },
+      onDiscovered: (tag) async {
+        try {
+          final ndefAndroid = NdefAndroid.from(tag);
+          if (ndefAndroid != null) {
+            if (!ndefAndroid.canMakeReadOnly) {
+              completer.complete(
+                  Result.failure('Tag does not support read-only locking'));
+              return;
+            }
+            await ndefAndroid.makeReadOnly();
+            await _recordHistory(HistoryKind.write, 'Locked tag as read-only');
+            completer.complete(Result.success(null));
+            return;
+          }
+          final ndefIos = NdefIos.from(tag);
+          if (ndefIos != null) {
+            await ndefIos.writeLock();
+            await _recordHistory(HistoryKind.write, 'Locked tag as read-only');
+            completer.complete(Result.success(null));
+            return;
+          }
+          completer.complete(Result.failure('Tag is not NDEF compatible'));
+        } catch (e) {
+          completer.complete(Result.failure('Lock failed: $e'));
+        } finally {
+          await NfcManager.instance.stopSession();
+        }
+      },
+      onSessionErrorIos: (error) {
+        if (!completer.isCompleted) {
+          completer.complete(
+              Result.failure('iOS NFC session error: ${error.message}'));
+        }
+      },
+    );
+
+    return completer.future.timeout(
+      const Duration(seconds: 20),
+      onTimeout: () {
+        NfcManager.instance.stopSession();
+        return Result.failure('Timed out waiting for tag');
+      },
+    );
+  }
+
+  @override
+  Future<List<TagProfile>> listProfiles() async {
+    return _store.listProfiles();
+  }
+
+  @override
+  Future<void> saveProfile(TagProfile profile) async {
+    await _store.saveProfile(profile);
+  }
+
+  @override
+  Future<void> deleteProfile(String id) async {
+    await _store.deleteProfile(id);
   }
 
   @override

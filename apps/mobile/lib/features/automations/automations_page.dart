@@ -39,6 +39,66 @@ class _AutomationsPageState extends ConsumerState<AutomationsPage> {
     super.dispose();
   }
 
+  String _formatTimestamp(DateTime dt) {
+    final local = dt.toLocal();
+    final month = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '${local.year}-$month-$day $hh:$mm';
+  }
+
+  String _describeSequence(ActionSequence sequence) {
+    if (sequence.steps.isEmpty) return 'No steps';
+    final step = sequence.steps.first;
+    switch (step.type) {
+      case ActionType.nfcRead:
+        return 'Trigger on NFC Read';
+      case ActionType.nfcNdefWrite:
+        final text = step.payload['text']?.toString() ?? '';
+        return 'Write NDEF: ${text.isEmpty ? "(empty)" : text}';
+      case ActionType.nfcMifareClassicWrite:
+        final block = step.payload['blockIndex'] ?? 4;
+        return 'Write MIFARE Classic block $block';
+      case ActionType.nfcEmulate:
+        final id = step.payload['profileId']?.toString() ?? '';
+        return 'Emulate profile ${id.isEmpty ? "(none)" : id}';
+      default:
+        return step.type.name;
+    }
+  }
+
+  IconData _iconForSequence(ActionSequence sequence) {
+    if (sequence.steps.isEmpty) return Icons.auto_mode;
+    switch (sequence.steps.first.type) {
+      case ActionType.nfcRead:
+        return Icons.nfc;
+      case ActionType.nfcNdefWrite:
+        return Icons.edit_note;
+      case ActionType.nfcMifareClassicWrite:
+        return Icons.memory;
+      case ActionType.nfcEmulate:
+        return Icons.sim_card;
+      default:
+        return Icons.auto_mode;
+    }
+  }
+
+  String _actionTypeLabel(ActionType type) {
+    switch (type) {
+      case ActionType.nfcRead:
+        return 'NFC Read Trigger';
+      case ActionType.nfcNdefWrite:
+        return 'Write NDEF Text';
+      case ActionType.nfcMifareClassicWrite:
+        return 'Write MIFARE Classic Block';
+      case ActionType.nfcEmulate:
+        return 'Emulate Profile (HCE)';
+      default:
+        return type.name;
+    }
+  }
+
   Future<void> _refreshActions() async {
     setState(() => _loading = true);
     final repo = ref.read(nfcRepositoryProvider);
@@ -107,6 +167,7 @@ class _AutomationsPageState extends ConsumerState<AutomationsPage> {
 
     final repo = ref.read(nfcRepositoryProvider);
     final result = await repo.addAutomation(sequence);
+    ref.invalidate(nfcHistoryProvider);
     if (!mounted) return;
 
     if (result.isSuccess) {
@@ -133,79 +194,90 @@ class _AutomationsPageState extends ConsumerState<AutomationsPage> {
     await showDialog<void>(
       context: context,
       builder: (context) {
-        return AlertDialog(
-          title: const Text('New Automation'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: _labelController,
-                  decoration: const InputDecoration(labelText: 'Label'),
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<ActionType>(
-                  initialValue: _selectedType,
-                  items: ActionType.values
-                      .where((type) =>
-                          type == ActionType.nfcRead ||
-                          type == ActionType.nfcEmulate ||
-                          type == ActionType.nfcNdefWrite ||
-                          type == ActionType.nfcMifareClassicWrite)
-                      .map((type) => DropdownMenuItem(
-                            value: type,
-                            child: Text(type.name),
-                          ))
-                      .toList(),
-                  onChanged: (value) {
-                    if (value != null) {
-                      setState(() {
-                        _selectedType = value;
-                      });
-                    }
-                  },
-                  decoration: const InputDecoration(labelText: 'Action Type'),
-                ),
-                const SizedBox(height: 8),
-                if (_selectedType == ActionType.nfcNdefWrite) ...[
-                  TextField(
-                    controller: _textController,
-                    decoration:
-                        const InputDecoration(labelText: 'NDEF text payload'),
-                  ),
-                ],
-                if (_selectedType == ActionType.nfcMifareClassicWrite) ...[
-                  TextField(
-                    controller: _hexController,
-                    decoration: const InputDecoration(
-                      labelText: 'Block data (hex, 32 chars)',
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('New Automation'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: _labelController,
+                      decoration: const InputDecoration(
+                        labelText: 'Label',
+                        hintText: 'e.g. Office tag action',
+                      ),
                     ),
-                  ),
-                  TextField(
-                    controller: _blockIndexController,
-                    decoration: const InputDecoration(labelText: 'Block index'),
-                    keyboardType: TextInputType.number,
-                  ),
-                ],
-                if (_selectedType == ActionType.nfcEmulate) ...[
-                  TextField(
-                    controller: _profileController,
-                    decoration: const InputDecoration(labelText: 'Profile ID'),
-                  ),
-                ],
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<ActionType>(
+                      initialValue: _selectedType,
+                      items: ActionType.values
+                          .where((type) =>
+                              type == ActionType.nfcRead ||
+                              type == ActionType.nfcEmulate ||
+                              type == ActionType.nfcNdefWrite ||
+                              type == ActionType.nfcMifareClassicWrite)
+                          .map((type) => DropdownMenuItem(
+                                value: type,
+                                child: Text(_actionTypeLabel(type)),
+                              ))
+                          .toList(),
+                      onChanged: (value) {
+                        if (value != null) {
+                          setDialogState(() {
+                            _selectedType = value;
+                          });
+                        }
+                      },
+                      decoration:
+                          const InputDecoration(labelText: 'Action Type'),
+                    ),
+                    const SizedBox(height: 12),
+                    if (_selectedType == ActionType.nfcNdefWrite) ...[
+                      TextField(
+                        controller: _textController,
+                        decoration: const InputDecoration(
+                            labelText: 'NDEF text payload'),
+                      ),
+                    ],
+                    if (_selectedType == ActionType.nfcMifareClassicWrite) ...[
+                      TextField(
+                        controller: _hexController,
+                        decoration: const InputDecoration(
+                          labelText: 'Block data (hex, 32 chars)',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _blockIndexController,
+                        decoration:
+                            const InputDecoration(labelText: 'Block index'),
+                        keyboardType: TextInputType.number,
+                      ),
+                    ],
+                    if (_selectedType == ActionType.nfcEmulate) ...[
+                      TextField(
+                        controller: _profileController,
+                        decoration:
+                            const InputDecoration(labelText: 'Profile ID'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: _saveAutomation,
+                  child: const Text('Save'),
+                ),
               ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: _saveAutomation,
-              child: const Text('Save'),
-            ),
-          ],
+            );
+          },
         );
       },
     );
@@ -214,6 +286,7 @@ class _AutomationsPageState extends ConsumerState<AutomationsPage> {
   Future<void> _runAutomation(ActionSequence automation) async {
     final repo = ref.read(nfcRepositoryProvider);
     final result = await repo.runAutomation(automation);
+    ref.invalidate(nfcHistoryProvider);
     if (!mounted) return;
 
     if (result.isSuccess) {
@@ -230,9 +303,29 @@ class _AutomationsPageState extends ConsumerState<AutomationsPage> {
     }
   }
 
-  Future<void> _deleteAutomation(String id) async {
+  Future<void> _deleteAutomation(ActionSequence automation) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Automation?'),
+        content: Text('Remove "${automation.label}"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
     final repo = ref.read(nfcRepositoryProvider);
-    final result = await repo.removeAutomation(id);
+    final result = await repo.removeAutomation(automation.id);
+    ref.invalidate(nfcHistoryProvider);
     if (!mounted) return;
 
     if (result.isSuccess) {
@@ -248,47 +341,97 @@ class _AutomationsPageState extends ConsumerState<AutomationsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
     return Scaffold(
       appBar: AppBar(title: const Text('Automations')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _actions.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.all(16),
-                  child:
-                      Text('No automations yet. Add one using the + button.'),
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircleAvatar(
+                          radius: 32,
+                          backgroundColor: scheme.surfaceContainerHighest,
+                          child: Icon(Icons.auto_mode,
+                              size: 32, color: scheme.onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 16),
+                        Text('No automations yet',
+                            style: textTheme.titleMedium),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Create an NFC workflow using the + button below.',
+                          textAlign: TextAlign.center,
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 )
               : ListView.separated(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
                   itemCount: _actions.length,
-                  separatorBuilder: (_, __) => const Divider(),
+                  separatorBuilder: (_, __) => const SizedBox(height: 10),
                   itemBuilder: (context, index) {
                     final action = _actions[index];
-                    return ListTile(
-                      title: Text(action.label),
-                      subtitle: Text('Updated ${action.updatedAt.toLocal()}'),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            onPressed: () => _runAutomation(action),
-                            icon: const Icon(Icons.play_arrow),
-                            tooltip: 'Run',
+                    return Card(
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
+                        leading: CircleAvatar(
+                          backgroundColor: scheme.primaryContainer,
+                          foregroundColor: scheme.onPrimaryContainer,
+                          child: Icon(_iconForSequence(action), size: 20),
+                        ),
+                        title: Text(action.label,
+                            style: textTheme.titleSmall),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(_describeSequence(action)),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Updated ${_formatTimestamp(action.updatedAt)}',
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
                           ),
-                          IconButton(
-                            onPressed: () => _deleteAutomation(action.id),
-                            icon: const Icon(Icons.delete),
-                            tooltip: 'Delete',
-                          ),
-                        ],
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              onPressed: () => _runAutomation(action),
+                              icon: const Icon(Icons.play_arrow),
+                              tooltip: 'Run',
+                            ),
+                            IconButton(
+                              onPressed: () => _deleteAutomation(action),
+                              icon: const Icon(Icons.delete_outline),
+                              tooltip: 'Delete',
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   },
                 ),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: FloatingActionButton.extended(
         onPressed: _showCreateDialog,
-        tooltip: 'Create automation',
-        child: const Icon(Icons.add),
+        icon: const Icon(Icons.add),
+        label: const Text('New'),
       ),
     );
   }

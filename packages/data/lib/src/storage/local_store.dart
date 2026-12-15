@@ -122,10 +122,15 @@ class HiveStore implements LocalStore {
   }
 
   TagProfile _mapToProfile(Map<String, Object?> map) {
+    final payloadMap = (map['payload'] as Map?)?.cast<String, Object?>();
+    final typeIndex = payloadMap?['type'] as int? ?? 0;
+    final safeIndex = typeIndex.clamp(0, NdefPayloadType.values.length - 1);
+    final payloadData =
+        (payloadMap?['data'] as Map?)?.cast<String, Object?>() ??
+            <String, Object?>{};
     final payload = NdefPayload(
-      NdefPayloadType.values[map['payload'] as int? ?? 0],
-      (map['payload'] as Map?)?['data']?.cast<String, Object?>() ??
-          <String, Object?>{},
+      NdefPayloadType.values[safeIndex],
+      payloadData,
     );
     return TagProfile(
       id: map['id'] as String,

@@ -35,6 +35,8 @@ class SettingsPage extends ConsumerWidget {
             title: const Text('Import backup'),
             onTap: () async {
               await repo.importBackup();
+              ref.invalidate(nfcHistoryProvider);
+              ref.invalidate(nfcProfilesProvider);
               if (!context.mounted) return;
               _showSnack(context, 'Backup imported (placeholder).');
             },
@@ -43,6 +45,8 @@ class SettingsPage extends ConsumerWidget {
             title: const Text('Erase local data'),
             onTap: () async {
               await repo.eraseAll();
+              ref.invalidate(nfcHistoryProvider);
+              ref.invalidate(nfcProfilesProvider);
               if (!context.mounted) return;
               _showSnack(context, 'Local data erased (placeholder).');
             },

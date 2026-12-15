@@ -23,3 +23,11 @@ final nfcRepositoryProvider = Provider<NfcRepository>((ref) {
 final nfcCapabilityProvider = Provider<Capability>((ref) {
   return ref.watch(nfcRepositoryProvider).capability;
 });
+
+final nfcHistoryProvider = FutureProvider<List<HistoryEntry>>((ref) {
+  return ref.watch(nfcRepositoryProvider).history();
+});
+
+final nfcProfilesProvider = FutureProvider<List<TagProfile>>((ref) {
+  return ref.watch(nfcRepositoryProvider).listProfiles();
+});

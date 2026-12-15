@@ -28,8 +28,15 @@ abstract class NfcRepository {
   });
 
   Future<Result<void>> emulate(TagProfile profile);
+  Future<Result<void>> stopEmulation();
+  Future<Result<void>> formatTag();
+  Future<Result<void>> lockTagReadOnly();
   Future<void> beginForegroundSession();
   Future<void> stopSession();
+
+  Future<List<TagProfile>> listProfiles();
+  Future<void> saveProfile(TagProfile profile);
+  Future<void> deleteProfile(String id);
 
   Future<List<HistoryEntry>> history();
 

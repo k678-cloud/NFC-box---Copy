@@ -38,6 +38,30 @@ class _FakeNfcRepository implements NfcRepository {
   }
 
   @override
+  Future<Result<void>> stopEmulation() async {
+    return Result.success(null);
+  }
+
+  @override
+  Future<Result<void>> formatTag() async {
+    return Result.success(null);
+  }
+
+  @override
+  Future<Result<void>> lockTagReadOnly() async {
+    return Result.success(null);
+  }
+
+  @override
+  Future<List<TagProfile>> listProfiles() async => [];
+
+  @override
+  Future<void> saveProfile(TagProfile profile) async {}
+
+  @override
+  Future<void> deleteProfile(String id) async {}
+
+  @override
   Future<void> importBackup() async {}
 
   @override
